@@ -664,14 +664,14 @@ var hardcodedTypes map[string]hardcodedType
 var _ = func() struct{} {
 	hardcodedTypes = map[string]hardcodedType{
 		"time.Time":                {parse: parseTimeType, tagWidth: constTagWidth(1)},
-		"database/sql.NullString":  makeSQLNullType(identFieldString, (*pkgParser).parseStringType),
-		"database/sql.NullInt64":   makeSQLNullType(identFieldInt64, parseIntWithDefault(i64)),
-		"database/sql.NullInt32":   makeSQLNullType(identFieldInt32, parseIntWithDefault(i32)),
-		"database/sql.NullInt16":   makeSQLNullType(identFieldInt16, parseIntWithDefault(i16)),
-		"database/sql.NullByte":    makeSQLNullType(identFieldByte, parseIntWithDefault(u8)),
-		"database/sql.NullBool":    makeSQLNullType(identFieldBool, parseBoolValue),
-		"database/sql.NullFloat64": makeSQLNullType(identFieldFloat64, parseFloat64Value),
-		"database/sql.NullTime":    makeSQLNullType(identFieldTime, parseTimeValue),
+		"database/sql.NullString":  {parse: makeSQLNullParser(identFieldString, (*pkgParser).parseStringType), tagWidth: constTagWidth(2)},
+		"database/sql.NullInt64":   {parse: makeSQLNullParser(identFieldInt64, parseIntWithDefault(i64)), tagWidth: constTagWidth(2)},
+		"database/sql.NullInt32":   {parse: makeSQLNullParser(identFieldInt32, parseIntWithDefault(i32)), tagWidth: constTagWidth(2)},
+		"database/sql.NullInt16":   {parse: makeSQLNullParser(identFieldInt16, parseIntWithDefault(i16)), tagWidth: constTagWidth(2)},
+		"database/sql.NullByte":    {parse: makeSQLNullParser(identFieldByte, parseIntWithDefault(u8)), tagWidth: constTagWidth(2)},
+		"database/sql.NullBool":    {parse: makeSQLNullParser(identFieldBool, parseBoolValue), tagWidth: constTagWidth(2)},
+		"database/sql.NullFloat64": {parse: makeSQLNullParser(identFieldFloat64, parseFloat64Value), tagWidth: constTagWidth(2)},
+		"database/sql.NullTime":    {parse: makeSQLNullParser(identFieldTime, parseTimeValue), tagWidth: constTagWidth(2)},
 		"database/sql.Null":        {parse: (*pkgParser).parseSQLGenericNull, tagWidth: sqlGenericNullTagWidth},
 	}
 
@@ -681,17 +681,6 @@ var _ = func() struct{} {
 // constTagWidth returns a hardcodedTagWidthFunc that always returns w.
 func constTagWidth(w int) hardcodedTagWidthFunc {
 	return func(*types.Named) int { return w }
-}
-
-// sqlNullTagWidth returns a tag-width function for legacy sql.NullXXX types:
-// 1 (optional prefix) + tagWidth(first struct field = value field).
-func sqlNullTagWidth(named *types.Named) int {
-	st, ok := named.Underlying().(*types.Struct)
-	if ok && st.NumFields() > 0 {
-		return 1 + tagWidth(st.Field(0).Type())
-	}
-
-	return 1
 }
 
 // sqlGenericNullTagWidth returns 1 (optional prefix) + tagWidth(T) for sql.Null[T].
@@ -726,13 +715,13 @@ func parseTimeType(_ *pkgParser, _ ast.Expr, _ types.Type, tag *structtag.Tag) (
 // valueParser is a type parser function for sql.Null* value fields.
 type valueParser func(pp *pkgParser, expr ast.Expr, tag *structtag.Tag) (Type, error)
 
-// makeSQLNullType creates a hardcodedType for a concrete sql.NullXXX type.
+// makeSQLNullParser creates a hardcoded parser for a concrete sql.NullXXX type.
 // valueField is the ident of the value field (e.g. ast.NewIdent("String")).
 // parseValue parses the inner value type.
-func makeSQLNullType(valueField *ast.Ident, parseValue valueParser) hardcodedType {
+func makeSQLNullParser(valueField *ast.Ident, parseValue valueParser) hardcodedTypeParser {
 	typeExpr := ast.NewIdent(strings.ToLower(valueField.Name))
 
-	parse := func(pp *pkgParser, _ ast.Expr, _ types.Type, tag *structtag.Tag) (Type, error) {
+	return func(pp *pkgParser, _ ast.Expr, _ types.Type, tag *structtag.Tag) (Type, error) {
 		if tag.Name != optional {
 			return nil, nil // fall through to struct parsing
 		}
@@ -753,8 +742,6 @@ func makeSQLNullType(valueField *ast.Ident, parseValue valueParser) hardcodedTyp
 			ValueField: valueField,
 		}, nil
 	}
-
-	return hardcodedType{parse: parse, tagWidth: sqlNullTagWidth}
 }
 
 // parseSQLGenericNull handles sql.Null[T] for any type T supported by iprotogen.
