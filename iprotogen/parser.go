@@ -644,21 +644,63 @@ func (sf sameFileChecker) check(fname string) (bool, error) {
 }
 
 // hardcodedTypeParser is a custom parser for a hardcoded (built-in) type.
+// A parser returning (nil, nil) signals fallthrough to default parsing.
 type hardcodedTypeParser func(pp *pkgParser, expr ast.Expr, goType types.Type, tag *structtag.Tag) (Type, error)
 
-// hardcodedTypes maps fully-qualified type paths (e.g. "time.Time") to their custom parsers.
-// A parser returning (nil, nil) signals fallthrough to default parsing.
-// sql.Null[T] (generic) is handled separately in resolveHardcodedType to avoid an init cycle.
-var hardcodedTypes = map[string]hardcodedTypeParser{
-	"time.Time":                parseTimeType,
-	"database/sql.NullString":  makeSQLNullParser(identFieldString, (*pkgParser).parseStringType),
-	"database/sql.NullInt64":   makeSQLNullParser(identFieldInt64, parseIntWithDefault(i64)),
-	"database/sql.NullInt32":   makeSQLNullParser(identFieldInt32, parseIntWithDefault(i32)),
-	"database/sql.NullInt16":   makeSQLNullParser(identFieldInt16, parseIntWithDefault(i16)),
-	"database/sql.NullByte":    makeSQLNullParser(identFieldByte, parseIntWithDefault(u8)),
-	"database/sql.NullBool":    makeSQLNullParser(identFieldBool, parseBoolValue),
-	"database/sql.NullFloat64": makeSQLNullParser(identFieldFloat64, parseFloat64Value),
-	"database/sql.NullTime":    makeSQLNullParser(identFieldTime, parseTimeValue),
+// hardcodedTagWidthFunc computes the tag width of a hardcoded named type.
+type hardcodedTagWidthFunc func(named *types.Named) int
+
+// hardcodedType bundles parsing and tag-width logic for a hardcoded type.
+type hardcodedType struct {
+	parse    hardcodedTypeParser
+	tagWidth hardcodedTagWidthFunc
+}
+
+// hardcodedTypes maps fully-qualified type paths (e.g. "time.Time") to their
+// parsing and tag-width logic. Initialized eagerly to allow sql.Null[T]
+// (whose parser references parseType) to be registered alongside other types.
+var hardcodedTypes map[string]hardcodedType
+
+var _ = func() struct{} {
+	hardcodedTypes = map[string]hardcodedType{
+		"time.Time":                {parse: parseTimeType, tagWidth: constTagWidth(1)},
+		"database/sql.NullString":  makeSQLNullType(identFieldString, (*pkgParser).parseStringType),
+		"database/sql.NullInt64":   makeSQLNullType(identFieldInt64, parseIntWithDefault(i64)),
+		"database/sql.NullInt32":   makeSQLNullType(identFieldInt32, parseIntWithDefault(i32)),
+		"database/sql.NullInt16":   makeSQLNullType(identFieldInt16, parseIntWithDefault(i16)),
+		"database/sql.NullByte":    makeSQLNullType(identFieldByte, parseIntWithDefault(u8)),
+		"database/sql.NullBool":    makeSQLNullType(identFieldBool, parseBoolValue),
+		"database/sql.NullFloat64": makeSQLNullType(identFieldFloat64, parseFloat64Value),
+		"database/sql.NullTime":    makeSQLNullType(identFieldTime, parseTimeValue),
+		"database/sql.Null":        {parse: (*pkgParser).parseSQLGenericNull, tagWidth: sqlGenericNullTagWidth},
+	}
+
+	return struct{}{}
+}()
+
+// constTagWidth returns a hardcodedTagWidthFunc that always returns w.
+func constTagWidth(w int) hardcodedTagWidthFunc {
+	return func(*types.Named) int { return w }
+}
+
+// sqlNullTagWidth returns a tag-width function for legacy sql.NullXXX types:
+// 1 (optional prefix) + tagWidth(first struct field = value field).
+func sqlNullTagWidth(named *types.Named) int {
+	st, ok := named.Underlying().(*types.Struct)
+	if ok && st.NumFields() > 0 {
+		return 1 + tagWidth(st.Field(0).Type())
+	}
+
+	return 1
+}
+
+// sqlGenericNullTagWidth returns 1 (optional prefix) + tagWidth(T) for sql.Null[T].
+func sqlGenericNullTagWidth(named *types.Named) int {
+	if ta := named.TypeArgs(); ta != nil && ta.Len() == 1 {
+		return 1 + tagWidth(ta.At(0))
+	}
+
+	return 1
 }
 
 func parseTimeType(_ *pkgParser, _ ast.Expr, _ types.Type, tag *structtag.Tag) (Type, error) {
@@ -684,13 +726,13 @@ func parseTimeType(_ *pkgParser, _ ast.Expr, _ types.Type, tag *structtag.Tag) (
 // valueParser is a type parser function for sql.Null* value fields.
 type valueParser func(pp *pkgParser, expr ast.Expr, tag *structtag.Tag) (Type, error)
 
-// makeSQLNullParser creates a hardcoded parser for a concrete sql.NullXXX type.
+// makeSQLNullType creates a hardcodedType for a concrete sql.NullXXX type.
 // valueField is the ident of the value field (e.g. ast.NewIdent("String")).
 // parseValue parses the inner value type.
-func makeSQLNullParser(valueField *ast.Ident, parseValue valueParser) hardcodedTypeParser {
+func makeSQLNullType(valueField *ast.Ident, parseValue valueParser) hardcodedType {
 	typeExpr := ast.NewIdent(strings.ToLower(valueField.Name))
 
-	return func(pp *pkgParser, _ ast.Expr, _ types.Type, tag *structtag.Tag) (Type, error) {
+	parse := func(pp *pkgParser, _ ast.Expr, _ types.Type, tag *structtag.Tag) (Type, error) {
 		if tag.Name != optional {
 			return nil, nil // fall through to struct parsing
 		}
@@ -711,6 +753,8 @@ func makeSQLNullParser(valueField *ast.Ident, parseValue valueParser) hardcodedT
 			ValueField: valueField,
 		}, nil
 	}
+
+	return hardcodedType{parse: parse, tagWidth: sqlNullTagWidth}
 }
 
 // parseSQLGenericNull handles sql.Null[T] for any type T supported by iprotogen.
@@ -753,30 +797,33 @@ func (pp *pkgParser) parseSQLGenericNull(expr ast.Expr, goType types.Type, tag *
 	}, nil
 }
 
-// resolveHardcodedType checks if goType matches a registered hardcoded type,
-// following type aliases and checking both default and user-supplied package names.
-func resolveHardcodedType(goType types.Type) hardcodedTypeParser {
+// lookupHardcodedType returns the hardcodedType entry for a Go type, if any.
+func lookupHardcodedType(goType types.Type) (*hardcodedType, *types.Named) {
 	named, ok := types.Unalias(goType).(*types.Named)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 
 	obj := named.Obj()
 
 	pkg := obj.Pkg()
 	if pkg == nil {
-		return nil
+		return nil, nil
 	}
 
 	key := pkg.Path() + "." + obj.Name()
-	if p, ok := hardcodedTypes[key]; ok {
-		return p
+	if ht, ok := hardcodedTypes[key]; ok {
+		return &ht, named
 	}
 
-	// sql.Null[T] (generic) is handled separately to avoid an init cycle:
-	// parseSQLGenericNull → parseType → resolveHardcodedType → hardcodedTypes.
-	if key == "database/sql.Null" {
-		return (*pkgParser).parseSQLGenericNull
+	return nil, nil
+}
+
+// resolveHardcodedType checks if goType matches a registered hardcoded type,
+// following type aliases and checking both default and user-supplied package names.
+func resolveHardcodedType(goType types.Type) hardcodedTypeParser {
+	if ht, _ := lookupHardcodedType(goType); ht != nil {
+		return ht.parse
 	}
 
 	return nil
@@ -907,49 +954,20 @@ func usesTypeParam(t types.Type) bool {
 // (tagWidth 0 via the default case). The width here reflects the maximum capacity
 // when "optional" IS specified. Partial fill allows providing just "optional"
 // without inner type tags — the inner type will use its default encoding.
-func namedTagWidth(named *types.Named) (int, bool) {
-	obj := named.Obj()
-
-	pkg := obj.Pkg()
-	if pkg == nil {
+func namedTagWidth(goType types.Type) (int, bool) {
+	ht, named := lookupHardcodedType(goType)
+	if ht == nil {
 		return 0, false
 	}
 
-	key := pkg.Path() + "." + obj.Name()
-
-	if key == "time.Time" {
-		return 1, true
-	}
-
-	// sql.Null[T] (generic): optional prefix + inner T
-	if key == "database/sql.Null" {
-		if ta := named.TypeArgs(); ta != nil && ta.Len() == 1 {
-			return 1 + tagWidth(ta.At(0)), true
-		}
-
-		return 1, true
-	}
-
-	// Legacy sql.NullXXX: optional prefix + value field type
-	if _, ok := hardcodedTypes[key]; ok {
-		st, ok := named.Underlying().(*types.Struct)
-		if ok && st.NumFields() > 0 {
-			return 1 + tagWidth(st.Field(0).Type()), true
-		}
-
-		return 1, true
-	}
-
-	return 0, false
+	return ht.tagWidth(named), true
 }
 
 // tagWidth returns the number of tag components a type consumes when serialized.
 // This is used to split the outer tag among multiple type-parameter fields.
 func tagWidth(goType types.Type) int {
-	if named, ok := types.Unalias(goType).(*types.Named); ok {
-		if w, ok := namedTagWidth(named); ok {
-			return w
-		}
+	if w, ok := namedTagWidth(goType); ok {
+		return w
 	}
 
 	switch t := goType.Underlying().(type) {
