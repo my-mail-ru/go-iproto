@@ -128,4 +128,6 @@ type MyStruct struct {
 	GenericNullPair Pair[sql.Null[string], int32] `iproto:"optional,ber,i16"`
 	// Tag promotion: sql.Null[T] with partial fill (just "optional", inner uses default)
 	GenericNullEvent Event[sql.Null[int64]] `iproto:"optional"`
+	// Tag promotion: sql.Null[T] without "optional" has width 0, tag goes to other field
+	GenericNullSkip Pair[sql.Null[string], int32] `iproto:"i16"`
 }

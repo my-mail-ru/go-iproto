@@ -545,6 +545,20 @@ func (recvMyStruct MyStruct) MarshalIProto(buf []byte) ([]byte, error) {
 	}
 	buf = iproto.EncodeBER(buf, uint64(len(recvMyStruct.GenericNullEvent.Type)))
 	buf = append(buf, recvMyStruct.GenericNullEvent.Type...)
+	buf = append(buf, byte(len(recvMyStruct.GenericNullSkip.First.V)), byte(len(recvMyStruct.GenericNullSkip.First.V)>>8), byte(len(recvMyStruct.GenericNullSkip.First.V)>>16), byte(len(recvMyStruct.GenericNullSkip.First.V)>>24))
+	buf = append(buf, recvMyStruct.GenericNullSkip.First.V...)
+	if recvMyStruct.GenericNullSkip.First.Valid {
+		buf = append(buf, 1)
+	} else {
+		buf = append(buf, 0)
+	}
+	if recvMyStruct.GenericNullSkip.Second < -32768 {
+		return nil, fmt.Errorf("MarshalIProto: RecvMyStruct.GenericNullSkip.Second: %w: %d < %d", iproto.ErrOverflow, recvMyStruct.GenericNullSkip.Second, -32768)
+	}
+	if recvMyStruct.GenericNullSkip.Second > 32767 {
+		return nil, fmt.Errorf("MarshalIProto: RecvMyStruct.GenericNullSkip.Second: %w: %d > %d", iproto.ErrOverflow, recvMyStruct.GenericNullSkip.Second, 32767)
+	}
+	buf = append(buf, byte(recvMyStruct.GenericNullSkip.Second), byte(recvMyStruct.GenericNullSkip.Second>>8))
 	return buf, nil
 }
 func (recv_MyStruct *MyStruct) UnmarshalIProto(buf []byte) ([]byte, error) {
@@ -1912,6 +1926,26 @@ func (recv_MyStruct *MyStruct) UnmarshalIProto(buf []byte) ([]byte, error) {
 	}
 	recv_MyStruct.GenericNullEvent.Type = EventType(buf[:lenRecv_MyStruct_GenericNullEvent_Type])
 	buf = buf[lenRecv_MyStruct_GenericNullEvent_Type:]
+	if len(buf) < 4 {
+		return nil, fmt.Errorf("UnmarshalIProto: LenRecv_MyStruct_GenericNullSkip_First_V: %w: %d < %d", iproto.ErrOverflow, len(buf), 4)
+	}
+	lenRecv_MyStruct_GenericNullSkip_First_V := int(binary.LittleEndian.Uint32(buf))
+	buf = buf[4:]
+	if len(buf) < lenRecv_MyStruct_GenericNullSkip_First_V {
+		return nil, fmt.Errorf("UnmarshalIProto: Recv_MyStruct.GenericNullSkip.First.V: %w: %d < %d", iproto.ErrOverflow, len(buf), lenRecv_MyStruct_GenericNullSkip_First_V)
+	}
+	recv_MyStruct.GenericNullSkip.First.V = string(buf[:lenRecv_MyStruct_GenericNullSkip_First_V])
+	buf = buf[lenRecv_MyStruct_GenericNullSkip_First_V:]
+	if len(buf) < 1 {
+		return nil, fmt.Errorf("UnmarshalIProto: Recv_MyStruct.GenericNullSkip.First.Valid: %w: %d < %d", iproto.ErrOverflow, len(buf), 1)
+	}
+	recv_MyStruct.GenericNullSkip.First.Valid = buf[0] != 0
+	buf = buf[1:]
+	if len(buf) < 2 {
+		return nil, fmt.Errorf("UnmarshalIProto: Recv_MyStruct.GenericNullSkip.Second: %w: %d < %d", iproto.ErrOverflow, len(buf), 2)
+	}
+	recv_MyStruct.GenericNullSkip.Second = int32(int16(binary.LittleEndian.Uint16(buf)))
+	buf = buf[2:]
 	return buf, nil
 }
 func (recvUUID UUID) MarshalIProto(buf []byte) ([]byte, error) {

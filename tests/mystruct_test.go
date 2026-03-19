@@ -176,6 +176,11 @@ func TestMyStructMarshalUnmarshal(t *testing.T) {
 			Data: sql.Null[int64]{V: 999, Valid: true},
 			Type: EventType("INT"),
 		},
+		// Tag promotion: sql.Null[T] without "optional" (width 0, tag goes to int32)
+		GenericNullSkip: Pair[sql.Null[string], int32]{
+			First:  sql.Null[string]{V: "noopt", Valid: true},
+			Second: 42,
+		},
 	}
 
 	bytes, err := orig.MarshalIProto(nil)

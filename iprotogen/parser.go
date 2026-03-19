@@ -648,7 +648,9 @@ func (sf sameFileChecker) check(fname string) (bool, error) {
 type hardcodedTypeParser func(pp *pkgParser, expr ast.Expr, goType types.Type, tag *structtag.Tag) (Type, error)
 
 // hardcodedTagWidthFunc computes the tag width of a hardcoded named type.
-type hardcodedTagWidthFunc func(named *types.Named) int
+// firstComponent is the first tag component that would be assigned to this type,
+// allowing context-dependent width (e.g. sql.Null* returns 0 without "optional").
+type hardcodedTagWidthFunc func(named *types.Named, firstComponent string) int
 
 // hardcodedType bundles parsing and tag-width logic for a hardcoded type.
 type hardcodedType struct {
@@ -664,14 +666,14 @@ var hardcodedTypes map[string]hardcodedType
 var _ = func() struct{} {
 	hardcodedTypes = map[string]hardcodedType{
 		"time.Time":                {parse: parseTimeType, tagWidth: constTagWidth(1)},
-		"database/sql.NullString":  {parse: makeSQLNullParser(identFieldString, (*pkgParser).parseStringType), tagWidth: constTagWidth(2)},
-		"database/sql.NullInt64":   {parse: makeSQLNullParser(identFieldInt64, parseIntWithDefault(i64)), tagWidth: constTagWidth(2)},
-		"database/sql.NullInt32":   {parse: makeSQLNullParser(identFieldInt32, parseIntWithDefault(i32)), tagWidth: constTagWidth(2)},
-		"database/sql.NullInt16":   {parse: makeSQLNullParser(identFieldInt16, parseIntWithDefault(i16)), tagWidth: constTagWidth(2)},
-		"database/sql.NullByte":    {parse: makeSQLNullParser(identFieldByte, parseIntWithDefault(u8)), tagWidth: constTagWidth(2)},
-		"database/sql.NullBool":    {parse: makeSQLNullParser(identFieldBool, parseBoolValue), tagWidth: constTagWidth(2)},
-		"database/sql.NullFloat64": {parse: makeSQLNullParser(identFieldFloat64, parseFloat64Value), tagWidth: constTagWidth(2)},
-		"database/sql.NullTime":    {parse: makeSQLNullParser(identFieldTime, parseTimeValue), tagWidth: constTagWidth(2)},
+		"database/sql.NullString":  {parse: makeSQLNullParser(identFieldString, (*pkgParser).parseStringType), tagWidth: sqlNullConstTagWidth(2)},
+		"database/sql.NullInt64":   {parse: makeSQLNullParser(identFieldInt64, parseIntWithDefault(i64)), tagWidth: sqlNullConstTagWidth(2)},
+		"database/sql.NullInt32":   {parse: makeSQLNullParser(identFieldInt32, parseIntWithDefault(i32)), tagWidth: sqlNullConstTagWidth(2)},
+		"database/sql.NullInt16":   {parse: makeSQLNullParser(identFieldInt16, parseIntWithDefault(i16)), tagWidth: sqlNullConstTagWidth(2)},
+		"database/sql.NullByte":    {parse: makeSQLNullParser(identFieldByte, parseIntWithDefault(u8)), tagWidth: sqlNullConstTagWidth(2)},
+		"database/sql.NullBool":    {parse: makeSQLNullParser(identFieldBool, parseBoolValue), tagWidth: sqlNullConstTagWidth(2)},
+		"database/sql.NullFloat64": {parse: makeSQLNullParser(identFieldFloat64, parseFloat64Value), tagWidth: sqlNullConstTagWidth(1)},
+		"database/sql.NullTime":    {parse: makeSQLNullParser(identFieldTime, parseTimeValue), tagWidth: sqlNullConstTagWidth(2)},
 		"database/sql.Null":        {parse: (*pkgParser).parseSQLGenericNull, tagWidth: sqlGenericNullTagWidth},
 	}
 
@@ -680,11 +682,28 @@ var _ = func() struct{} {
 
 // constTagWidth returns a hardcodedTagWidthFunc that always returns w.
 func constTagWidth(w int) hardcodedTagWidthFunc {
-	return func(*types.Named) int { return w }
+	return func(*types.Named, string) int { return w }
 }
 
-// sqlGenericNullTagWidth returns 1 (optional prefix) + tagWidth(T) for sql.Null[T].
-func sqlGenericNullTagWidth(named *types.Named) int {
+// sqlNullConstTagWidth returns a hardcodedTagWidthFunc for legacy sql.NullXXX types:
+// w when the first component is "optional", 0 otherwise (falls through to struct parsing).
+func sqlNullConstTagWidth(w int) hardcodedTagWidthFunc {
+	return func(_ *types.Named, first string) int {
+		if first == optional {
+			return w
+		}
+
+		return 0
+	}
+}
+
+// sqlGenericNullTagWidth returns 1 (optional prefix) + tagWidth(T) for sql.Null[T]
+// when the first component is "optional", 0 otherwise.
+func sqlGenericNullTagWidth(named *types.Named, first string) int {
+	if first != optional {
+		return 0
+	}
+
 	if ta := named.TypeArgs(); ta != nil && ta.Len() == 1 {
 		return 1 + tagWidth(ta.At(0))
 	}
@@ -931,29 +950,21 @@ func usesTypeParam(t types.Type) bool {
 
 // namedTagWidth returns the tag width of a named hardcoded type.
 // Returns (width, true) for recognized types, (0, false) otherwise.
-//
-// Hardcoded types have tag widths that differ from their underlying Go types:
-//   - time.Time: 1 (format specifier: i64 or u32)
-//   - sql.Null[T]: 1 (optional prefix) + tagWidth(T)
-//   - Legacy sql.NullXXX: 1 (optional prefix) + tagWidth(value field)
-//
-// Note: sql.Null* types without the "optional" tag are treated as plain structs
-// (tagWidth 0 via the default case). The width here reflects the maximum capacity
-// when "optional" IS specified. Partial fill allows providing just "optional"
-// without inner type tags — the inner type will use its default encoding.
-func namedTagWidth(goType types.Type) (int, bool) {
+// firstComponent is the first tag component that would be assigned to this type,
+// enabling context-dependent width for sql.Null* types (which return 0 without "optional").
+func namedTagWidth(goType types.Type, firstComponent string) (int, bool) {
 	ht, named := lookupHardcodedType(goType)
 	if ht == nil {
 		return 0, false
 	}
 
-	return ht.tagWidth(named), true
+	return ht.tagWidth(named, firstComponent), true
 }
 
 // tagWidth returns the number of tag components a type consumes when serialized.
 // This is used to split the outer tag among multiple type-parameter fields.
 func tagWidth(goType types.Type) int {
-	if w, ok := namedTagWidth(goType); ok {
+	if w, ok := namedTagWidth(goType, ""); ok {
 		return w
 	}
 
@@ -983,8 +994,10 @@ func tagWidth(goType types.Type) int {
 
 // resolveTagPromotion checks whether a tag on a struct type can be promoted
 // to fields that use type parameters. Returns nil if the tag is empty.
-// Tag components are split among type-parameter fields left-to-right,
-// each field consuming tagWidth(concreteType) components.
+// Tag components are split among type-parameter fields left-to-right.
+// Each field's width is computed dynamically using the current first component,
+// so context-dependent types like sql.Null* (width 0 without "optional") are
+// handled correctly.
 func resolveTagPromotion(namedType types.Type, tag *structtag.Tag) (map[int]*structtag.Tag, error) {
 	if tag.Name == "" && len(tag.Options) == 0 {
 		return nil, nil
@@ -1013,59 +1026,64 @@ func resolveTagPromotion(namedType types.Type, tag *structtag.Tag) (map[int]*str
 		return nil, errors.New("tags are not supported for this type")
 	}
 
-	type promotableField struct {
-		index int
-		width int
-	}
-
-	promotable := make([]promotableField, 0, originSt.NumFields())
-	totalWidth := 0
+	hasTypeParamFields := false
 
 	for i := range originSt.NumFields() {
 		if usesTypeParam(originSt.Field(i).Type()) {
-			w := tagWidth(st.Field(i).Type())
-			if w == 0 {
-				continue
-			}
+			hasTypeParamFields = true
 
-			promotable = append(promotable, promotableField{index: i, width: w})
-			totalWidth += w
+			break
 		}
 	}
 
-	if len(promotable) == 0 {
+	if !hasTypeParamFields {
 		return nil, errors.New("tags are not supported: no fields use type parameters")
 	}
 
-	// flatten tag into components and split among promotable fields
+	// flatten tag into components and split among type-parameter fields
 	components := make([]string, 0, 1+len(tag.Options))
 	components = append(components, tag.Name)
 	components = append(components, tag.Options...)
 
-	if len(components) > totalWidth {
-		return nil, fmt.Errorf("tag has %d component(s) but type parameter fields accept at most %d", len(components), totalWidth)
-	}
-
-	promotions := make(map[int]*structtag.Tag, len(promotable))
+	promotions := make(map[int]*structtag.Tag, originSt.NumFields())
 	pos := 0
 
-	for _, pf := range promotable {
+	for i := range originSt.NumFields() {
 		if pos >= len(components) {
 			break
 		}
 
-		consumed := pf.width
+		if !usesTypeParam(originSt.Field(i).Type()) {
+			continue
+		}
+
+		first := components[pos]
+
+		w, isHardcoded := namedTagWidth(st.Field(i).Type(), first)
+		if !isHardcoded {
+			w = tagWidth(st.Field(i).Type())
+		}
+
+		if w == 0 {
+			continue
+		}
+
+		consumed := w
 		if pos+consumed > len(components) {
 			consumed = len(components) - pos
 		}
 
-		t := &structtag.Tag{Key: tag.Key, Name: components[pos]}
+		t := &structtag.Tag{Key: tag.Key, Name: first}
 		if consumed > 1 {
 			t.Options = components[pos+1 : pos+consumed]
 		}
 
 		pos += consumed
-		promotions[pf.index] = t
+		promotions[i] = t
+	}
+
+	if pos != len(components) {
+		return nil, fmt.Errorf("tag has %d unconsumed component(s)", len(components)-pos)
 	}
 
 	return promotions, nil

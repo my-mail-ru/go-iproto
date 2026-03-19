@@ -202,7 +202,9 @@ type MyStruct struct {
 Типы `time.Time` и `sql.Null*` распознаются при расчёте tagWidth и распределении тегов:
 
 - `time.Time` — tagWidth = 1 (тег формата: `i64` или `u32`)
-- `sql.Null[T]` и legacy `sql.NullXXX` — tagWidth = 1 (`optional` префикс) + tagWidth(внутреннего типа значения)
+- `sql.Null[T]` и legacy `sql.NullXXX` — tagWidth зависит от первого компонента тега:
+  - если первый компонент — `optional`: tagWidth = 1 + tagWidth(внутреннего типа значения)
+  - иначе: tagWidth = 0, тип пропускается при распределении и сериализуется как обычная структура
 
 ```go
 type Pair[A, B any] struct {
@@ -219,10 +221,12 @@ type MyStruct struct {
     // частичное заполнение: "optional" → Data (sql.Null[int64])
     // внутренний int64 использует формат по умолчанию (i64)
     NullEvent Event[sql.Null[int64]] `iproto:"optional"`
+
+    // без "optional": sql.Null[string] пропускается (tagWidth = 0),
+    // "i16" промоутится к Second (int32), sql.Null — как обычная структура
+    NullSkip Pair[sql.Null[string], int32] `iproto:"i16"`
 }
 ```
-
-> **Важно**: типы `sql.Null*` без тега `optional` обрабатываются как обычные структуры (поля `Value`/`V` + `Valid`). В этом режиме задать формат внутренних полей (длину строки, точность числа и т.д.) через промоушн тегов невозможно, поскольку `sql.Null*` как структура имеет tagWidth = 0.
 
 Для не-обобщённых (non-generic) структур указание тега является ошибкой. Если у обобщённой структуры при промоушне тег конфликтует с явно указанным тегом поля, выводится предупреждение и используется промоутнутый тег.
 
