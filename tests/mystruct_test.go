@@ -190,6 +190,11 @@ func TestMyStructMarshalUnmarshal(t *testing.T) {
 			Data: nil,
 			Type: EventType("PTR"),
 		},
+		// Tag promotion: map type-parameter field
+		GenericMap: Event[map[string]int]{
+			Data: map[string]int{"k": 7},
+			Type: EventType("MAP"),
+		},
 	}
 
 	bytes, err := orig.MarshalIProto(nil)

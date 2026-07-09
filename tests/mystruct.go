@@ -133,4 +133,6 @@ type MyStruct struct {
 	// Tag promotion: optional pointer type-parameter field (optional prefix + inner format)
 	GenericOptPtr    Event[*string] `iproto:"optional,u16"`
 	GenericOptPtrNil Event[*string] `iproto:"optional,u16"`
+	// Tag promotion: map as a type-parameter field (length + key + value components)
+	GenericMap Event[map[string]int] `iproto:"u8,u16,i32"`
 }

@@ -997,7 +997,11 @@ func tagWidth(goType types.Type) int {
 
 		return tagWidth(t.Elem())
 	case *types.Map:
-		return 1 + tagWidth(t.Key()) + tagWidth(t.Elem())
+		// One component for the map length, exactly one for the key, then the
+		// value's width. parseMap always assigns the key a single component
+		// (keyTag.Name, never keyTag.Options), so the key type's own width is
+		// not relevant here.
+		return 2 + tagWidth(t.Elem())
 	case *types.Pointer:
 		return tagWidth(t.Elem())
 	default:

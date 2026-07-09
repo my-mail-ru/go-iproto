@@ -583,6 +583,26 @@ func (recvMyStruct MyStruct) MarshalIProto(buf []byte) ([]byte, error) {
 	}
 	buf = iproto.EncodeBER(buf, uint64(len(recvMyStruct.GenericOptPtrNil.Type)))
 	buf = append(buf, recvMyStruct.GenericOptPtrNil.Type...)
+	if len(recvMyStruct.GenericMap.Data) > 255 {
+		return nil, fmt.Errorf("MarshalIProto: Len(recvMyStruct.GenericMap.Data): %w: %d > %d", iproto.ErrOverflow, len(recvMyStruct.GenericMap.Data), 255)
+	}
+	buf = append(buf, byte(len(recvMyStruct.GenericMap.Data)))
+	for keyRecvMyStruct_GenericMap_Data, valRecvMyStruct_GenericMap_Data := range recvMyStruct.GenericMap.Data {
+		if len(keyRecvMyStruct_GenericMap_Data) > 65535 {
+			return nil, fmt.Errorf("MarshalIProto: Len(keyRecvMyStruct_GenericMap_Data): %w: %d > %d", iproto.ErrOverflow, len(keyRecvMyStruct_GenericMap_Data), 65535)
+		}
+		buf = append(buf, byte(len(keyRecvMyStruct_GenericMap_Data)), byte(len(keyRecvMyStruct_GenericMap_Data)>>8))
+		buf = append(buf, keyRecvMyStruct_GenericMap_Data...)
+		if valRecvMyStruct_GenericMap_Data < -2147483648 {
+			return nil, fmt.Errorf("MarshalIProto: ValRecvMyStruct_GenericMap_Data: %w: %d < %d", iproto.ErrOverflow, valRecvMyStruct_GenericMap_Data, -2147483648)
+		}
+		if valRecvMyStruct_GenericMap_Data > 2147483647 {
+			return nil, fmt.Errorf("MarshalIProto: ValRecvMyStruct_GenericMap_Data: %w: %d > %d", iproto.ErrOverflow, valRecvMyStruct_GenericMap_Data, 2147483647)
+		}
+		buf = append(buf, byte(valRecvMyStruct_GenericMap_Data), byte(valRecvMyStruct_GenericMap_Data>>8), byte(valRecvMyStruct_GenericMap_Data>>16), byte(valRecvMyStruct_GenericMap_Data>>24))
+	}
+	buf = iproto.EncodeBER(buf, uint64(len(recvMyStruct.GenericMap.Type)))
+	buf = append(buf, recvMyStruct.GenericMap.Type...)
 	return buf, nil
 }
 func (recv_MyStruct *MyStruct) UnmarshalIProto(buf []byte) ([]byte, error) {
@@ -2030,6 +2050,42 @@ func (recv_MyStruct *MyStruct) UnmarshalIProto(buf []byte) ([]byte, error) {
 	}
 	recv_MyStruct.GenericOptPtrNil.Type = EventType(buf[:lenRecv_MyStruct_GenericOptPtrNil_Type])
 	buf = buf[lenRecv_MyStruct_GenericOptPtrNil_Type:]
+	if len(buf) < 1 {
+		return nil, fmt.Errorf("UnmarshalIProto: LenRecv_MyStruct_GenericMap_Data: %w: %d < %d", iproto.ErrOverflow, len(buf), 1)
+	}
+	lenRecv_MyStruct_GenericMap_Data := int(buf[0])
+	buf = buf[1:]
+	if len(buf) < lenRecv_MyStruct_GenericMap_Data {
+		return nil, fmt.Errorf("UnmarshalIProto: Recv_MyStruct.GenericMap.Data: %w: %d < %d", iproto.ErrOverflow, len(buf), lenRecv_MyStruct_GenericMap_Data)
+	}
+	recv_MyStruct.GenericMap.Data = make(map[string]int, lenRecv_MyStruct_GenericMap_Data)
+	for iRecv_MyStruct_GenericMap_Data := 0; iRecv_MyStruct_GenericMap_Data < lenRecv_MyStruct_GenericMap_Data; iRecv_MyStruct_GenericMap_Data++ {
+		if len(buf) < 2 {
+			return nil, fmt.Errorf("UnmarshalIProto: LenKeyRecv_MyStruct_GenericMap_Data: %w: %d < %d", iproto.ErrOverflow, len(buf), 2)
+		}
+		lenKeyRecv_MyStruct_GenericMap_Data := int(binary.LittleEndian.Uint16(buf))
+		buf = buf[2:]
+		if len(buf) < lenKeyRecv_MyStruct_GenericMap_Data {
+			return nil, fmt.Errorf("UnmarshalIProto: KeyRecv_MyStruct_GenericMap_Data: %w: %d < %d", iproto.ErrOverflow, len(buf), lenKeyRecv_MyStruct_GenericMap_Data)
+		}
+		keyRecv_MyStruct_GenericMap_Data := string(buf[:lenKeyRecv_MyStruct_GenericMap_Data])
+		buf = buf[lenKeyRecv_MyStruct_GenericMap_Data:]
+		if len(buf) < 4 {
+			return nil, fmt.Errorf("UnmarshalIProto: Recv_MyStruct.GenericMap.Data[keyRecv_MyStruct_GenericMap_Data]: %w: %d < %d", iproto.ErrOverflow, len(buf), 4)
+		}
+		recv_MyStruct.GenericMap.Data[keyRecv_MyStruct_GenericMap_Data] = int(int32(binary.LittleEndian.Uint32(buf)))
+		buf = buf[4:]
+	}
+	u64, buf, err = iproto.DecodeBER(buf)
+	if err != nil {
+		return nil, err
+	}
+	lenRecv_MyStruct_GenericMap_Type := int(u64)
+	if len(buf) < lenRecv_MyStruct_GenericMap_Type {
+		return nil, fmt.Errorf("UnmarshalIProto: Recv_MyStruct.GenericMap.Type: %w: %d < %d", iproto.ErrOverflow, len(buf), lenRecv_MyStruct_GenericMap_Type)
+	}
+	recv_MyStruct.GenericMap.Type = EventType(buf[:lenRecv_MyStruct_GenericMap_Type])
+	buf = buf[lenRecv_MyStruct_GenericMap_Type:]
 	return buf, nil
 }
 func (recvUUID UUID) MarshalIProto(buf []byte) ([]byte, error) {
