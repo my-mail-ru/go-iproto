@@ -644,21 +644,84 @@ func (sf sameFileChecker) check(fname string) (bool, error) {
 }
 
 // hardcodedTypeParser is a custom parser for a hardcoded (built-in) type.
+// A parser returning (nil, nil) signals fallthrough to default parsing.
 type hardcodedTypeParser func(pp *pkgParser, expr ast.Expr, goType types.Type, tag *structtag.Tag) (Type, error)
 
-// hardcodedTypes maps fully-qualified type paths (e.g. "time.Time") to their custom parsers.
-// A parser returning (nil, nil) signals fallthrough to default parsing.
-// sql.Null[T] (generic) is handled separately in resolveHardcodedType to avoid an init cycle.
-var hardcodedTypes = map[string]hardcodedTypeParser{
-	"time.Time":                parseTimeType,
-	"database/sql.NullString":  makeSQLNullParser(identFieldString, (*pkgParser).parseStringType),
-	"database/sql.NullInt64":   makeSQLNullParser(identFieldInt64, parseIntWithDefault(i64)),
-	"database/sql.NullInt32":   makeSQLNullParser(identFieldInt32, parseIntWithDefault(i32)),
-	"database/sql.NullInt16":   makeSQLNullParser(identFieldInt16, parseIntWithDefault(i16)),
-	"database/sql.NullByte":    makeSQLNullParser(identFieldByte, parseIntWithDefault(u8)),
-	"database/sql.NullBool":    makeSQLNullParser(identFieldBool, parseBoolValue),
-	"database/sql.NullFloat64": makeSQLNullParser(identFieldFloat64, parseFloat64Value),
-	"database/sql.NullTime":    makeSQLNullParser(identFieldTime, parseTimeValue),
+// hardcodedTagWidthFunc computes the tag width of a hardcoded named type.
+// firstComponent is the first tag component that would be assigned to this type,
+// allowing context-dependent width (e.g. sql.Null* returns 0 without "optional").
+type hardcodedTagWidthFunc func(named *types.Named, firstComponent string) int
+
+// hardcodedType bundles parsing and tag-width logic for a hardcoded type.
+type hardcodedType struct {
+	parse    hardcodedTypeParser
+	tagWidth hardcodedTagWidthFunc
+}
+
+// hardcodedTypes maps fully-qualified type paths (e.g. "time.Time") to their
+// parsing and tag-width logic. It is populated by registerHardcodedTypes.
+var hardcodedTypes map[string]hardcodedType
+
+// registerHardcodedTypes populates hardcodedTypes. It is wired in through a
+// package-level var initializer (var _ = registerHardcodedTypes()) rather than a
+// direct initializer of hardcodedTypes or a func init(), for two reasons:
+//
+//   - hardcodedTypes cannot initialize itself directly: its entries reference it
+//     transitively (parseSQLGenericNull -> parseType -> resolveHardcodedType, and
+//     sqlGenericNullTagWidth -> tagWidth -> lookupHardcodedType), which the
+//     compiler rejects as an initialization cycle. Assigning through a separate
+//     variable breaks the cycle, since hardcodedTypes itself has no initializer.
+//   - func init() is disallowed by the gochecknoinits linter.
+//
+// The struct{} return exists only so the call is a valid var initializer.
+func registerHardcodedTypes() struct{} {
+	hardcodedTypes = map[string]hardcodedType{
+		"time.Time":                {parse: parseTimeType, tagWidth: constTagWidth(1)},
+		"database/sql.NullString":  {parse: makeSQLNullParser(identFieldString, (*pkgParser).parseStringType), tagWidth: sqlNullConstTagWidth(2)},
+		"database/sql.NullInt64":   {parse: makeSQLNullParser(identFieldInt64, parseIntWithDefault(i64)), tagWidth: sqlNullConstTagWidth(2)},
+		"database/sql.NullInt32":   {parse: makeSQLNullParser(identFieldInt32, parseIntWithDefault(i32)), tagWidth: sqlNullConstTagWidth(2)},
+		"database/sql.NullInt16":   {parse: makeSQLNullParser(identFieldInt16, parseIntWithDefault(i16)), tagWidth: sqlNullConstTagWidth(2)},
+		"database/sql.NullByte":    {parse: makeSQLNullParser(identFieldByte, parseIntWithDefault(u8)), tagWidth: sqlNullConstTagWidth(2)},
+		"database/sql.NullBool":    {parse: makeSQLNullParser(identFieldBool, parseBoolValue), tagWidth: sqlNullConstTagWidth(2)},
+		"database/sql.NullFloat64": {parse: makeSQLNullParser(identFieldFloat64, parseFloat64Value), tagWidth: sqlNullConstTagWidth(1)},
+		"database/sql.NullTime":    {parse: makeSQLNullParser(identFieldTime, parseTimeValue), tagWidth: sqlNullConstTagWidth(2)},
+		"database/sql.Null":        {parse: (*pkgParser).parseSQLGenericNull, tagWidth: sqlGenericNullTagWidth},
+	}
+
+	return struct{}{}
+}
+
+var _ = registerHardcodedTypes()
+
+// constTagWidth returns a hardcodedTagWidthFunc that always returns w.
+func constTagWidth(w int) hardcodedTagWidthFunc {
+	return func(*types.Named, string) int { return w }
+}
+
+// sqlNullConstTagWidth returns a hardcodedTagWidthFunc for legacy sql.NullXXX types:
+// w when the first component is "optional", 0 otherwise (falls through to struct parsing).
+func sqlNullConstTagWidth(w int) hardcodedTagWidthFunc {
+	return func(_ *types.Named, first string) int {
+		if first == optional {
+			return w
+		}
+
+		return 0
+	}
+}
+
+// sqlGenericNullTagWidth returns 1 (optional prefix) + tagWidth(T) for sql.Null[T]
+// when the first component is "optional", 0 otherwise.
+func sqlGenericNullTagWidth(named *types.Named, first string) int {
+	if first != optional {
+		return 0
+	}
+
+	if ta := named.TypeArgs(); ta != nil && ta.Len() == 1 {
+		return 1 + tagWidth(ta.At(0))
+	}
+
+	return 1
 }
 
 func parseTimeType(_ *pkgParser, _ ast.Expr, _ types.Type, tag *structtag.Tag) (Type, error) {
@@ -753,30 +816,33 @@ func (pp *pkgParser) parseSQLGenericNull(expr ast.Expr, goType types.Type, tag *
 	}, nil
 }
 
-// resolveHardcodedType checks if goType matches a registered hardcoded type,
-// following type aliases and checking both default and user-supplied package names.
-func resolveHardcodedType(goType types.Type) hardcodedTypeParser {
+// lookupHardcodedType returns the hardcodedType entry for a Go type, if any.
+func lookupHardcodedType(goType types.Type) (*hardcodedType, *types.Named) {
 	named, ok := types.Unalias(goType).(*types.Named)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 
 	obj := named.Obj()
 
 	pkg := obj.Pkg()
 	if pkg == nil {
-		return nil
+		return nil, nil
 	}
 
 	key := pkg.Path() + "." + obj.Name()
-	if p, ok := hardcodedTypes[key]; ok {
-		return p
+	if ht, ok := hardcodedTypes[key]; ok {
+		return &ht, named
 	}
 
-	// sql.Null[T] (generic) is handled separately to avoid an init cycle:
-	// parseSQLGenericNull → parseType → resolveHardcodedType → hardcodedTypes.
-	if key == "database/sql.Null" {
-		return (*pkgParser).parseSQLGenericNull
+	return nil, nil
+}
+
+// resolveHardcodedType checks if goType matches a registered hardcoded type,
+// following type aliases and checking both default and user-supplied package names.
+func resolveHardcodedType(goType types.Type) hardcodedTypeParser {
+	if ht, _ := lookupHardcodedType(goType); ht != nil {
+		return ht.parse
 	}
 
 	return nil
@@ -814,7 +880,10 @@ func (pp *pkgParser) parseType(expr ast.Expr, goType types.Type, tag *structtag.
 	}
 
 	if tag.Name == optional {
-		if _, isPtr := goType.(*types.Pointer); !isPtr {
+		_, isPtr := goType.(*types.Pointer)
+		_, isStruct := goType.(*types.Struct)
+
+		if !isPtr && !isStruct {
 			return nil, fmt.Errorf("%s: \"optional\" tag is only supported for pointer and sql.Null* types", astToSource(expr))
 		}
 	}
@@ -834,7 +903,12 @@ func (pp *pkgParser) parseType(expr ast.Expr, goType types.Type, tag *structtag.
 	case *types.Map:
 		ret, err = pp.parseMap(expr, goType, tag)
 	case *types.Struct:
-		ret, err = pp.parseStruct(expr, goType, needStructLit)
+		promotions, promErr := resolveTagPromotion(marshalerRecvType, tag)
+		if promErr != nil {
+			return nil, fmt.Errorf("%s: %w", astToSource(expr), promErr)
+		}
+
+		ret, err = pp.parseStruct(expr, goType, needStructLit, promotions)
 	case *types.Pointer:
 		ret, err = pp.parsePointer(expr, goType, tag)
 
@@ -857,6 +931,195 @@ func rejectTag(expr ast.Expr, tag *structtag.Tag) error {
 	}
 
 	return nil
+}
+
+// usesTypeParam reports whether a type references a type parameter.
+func usesTypeParam(t types.Type) bool {
+	switch t := t.(type) {
+	case *types.TypeParam:
+		return true
+	case *types.Named:
+		if ta := t.TypeArgs(); ta != nil {
+			for i := range ta.Len() {
+				if usesTypeParam(ta.At(i)) {
+					return true
+				}
+			}
+		}
+
+		return false
+	case *types.Slice:
+		return usesTypeParam(t.Elem())
+	case *types.Array:
+		return usesTypeParam(t.Elem())
+	case *types.Map:
+		return usesTypeParam(t.Key()) || usesTypeParam(t.Elem())
+	case *types.Pointer:
+		return usesTypeParam(t.Elem())
+	default:
+		return false
+	}
+}
+
+// namedTagWidth returns the tag width of a named hardcoded type.
+// Returns (width, true) for recognized types, (0, false) otherwise.
+// firstComponent is the first tag component that would be assigned to this type,
+// enabling context-dependent width for sql.Null* types (which return 0 without "optional").
+func namedTagWidth(goType types.Type, firstComponent string) (int, bool) {
+	ht, named := lookupHardcodedType(goType)
+	if ht == nil {
+		return 0, false
+	}
+
+	return ht.tagWidth(named, firstComponent), true
+}
+
+// tagWidth returns the number of tag components a type consumes when serialized.
+// This is used to split the outer tag among multiple type-parameter fields.
+func tagWidth(goType types.Type) int {
+	if w, ok := namedTagWidth(goType, ""); ok {
+		return w
+	}
+
+	switch t := goType.Underlying().(type) {
+	case *types.Basic:
+		return 1
+	case *types.Slice:
+		if basic, ok := t.Elem().(*types.Basic); ok && basic.Kind() == types.Uint8 {
+			return 1 // []byte: length prefix only
+		}
+
+		return 1 + tagWidth(t.Elem())
+	case *types.Array:
+		if basic, ok := t.Elem().(*types.Basic); ok && basic.Kind() == types.Uint8 {
+			return 0 // [N]byte: no tags
+		}
+
+		return tagWidth(t.Elem())
+	case *types.Map:
+		// One component for the map length, exactly one for the key, then the
+		// value's width. parseMap always assigns the key a single component
+		// (keyTag.Name, never keyTag.Options), so the key type's own width is
+		// not relevant here.
+		return 2 + tagWidth(t.Elem())
+	case *types.Pointer:
+		return tagWidth(t.Elem())
+	default:
+		return 0
+	}
+}
+
+// fieldTagWidth computes how many tag components a type-parameter field consumes
+// at the top level of tag promotion, given the first component assigned to it.
+// It accounts for context-dependent widths that plain tagWidth cannot see:
+//   - hardcoded types (sql.Null*, whose width is 0 without an "optional" prefix);
+//   - optional pointers, which consume the "optional" component plus their
+//     element's width, mirroring parsePointer.
+func fieldTagWidth(goType types.Type, first string) int {
+	if w, ok := namedTagWidth(goType, first); ok {
+		return w
+	}
+
+	if ptr, ok := goType.Underlying().(*types.Pointer); ok && first == optional {
+		return 1 + tagWidth(ptr.Elem())
+	}
+
+	return tagWidth(goType)
+}
+
+// resolveTagPromotion checks whether a tag on a struct type can be promoted
+// to fields that use type parameters. Returns nil if the tag is empty.
+// Tag components are split among type-parameter fields left-to-right.
+// Each field's width is computed dynamically using the current first component,
+// so context-dependent types like sql.Null* (width 0 without "optional") and
+// optional pointers (which consume "optional" plus their element's width) are
+// handled correctly.
+func resolveTagPromotion(namedType types.Type, tag *structtag.Tag) (map[int]*structtag.Tag, error) {
+	if tag.Name == "" && len(tag.Options) == 0 {
+		return nil, nil
+	}
+
+	named, ok := types.Unalias(namedType).(*types.Named)
+	if !ok {
+		return nil, errors.New("tags are not supported for non-named struct types")
+	}
+
+	typeArgs := named.TypeArgs()
+	if typeArgs == nil || typeArgs.Len() == 0 {
+		return nil, errors.New("tags are not supported for non-generic struct types")
+	}
+
+	origin := named.Origin()
+
+	originSt, ok := origin.Underlying().(*types.Struct)
+	if !ok {
+		return nil, errors.New("tags are not supported for this type")
+	}
+
+	// instantiated struct has the concrete field types
+	st, ok := named.Underlying().(*types.Struct)
+	if !ok {
+		return nil, errors.New("tags are not supported for this type")
+	}
+
+	hasTypeParamFields := false
+
+	for i := range originSt.NumFields() {
+		if usesTypeParam(originSt.Field(i).Type()) {
+			hasTypeParamFields = true
+
+			break
+		}
+	}
+
+	if !hasTypeParamFields {
+		return nil, errors.New("tags are not supported: no fields use type parameters")
+	}
+
+	// flatten tag into components and split among type-parameter fields
+	components := make([]string, 0, 1+len(tag.Options))
+	components = append(components, tag.Name)
+	components = append(components, tag.Options...)
+
+	promotions := make(map[int]*structtag.Tag, originSt.NumFields())
+	pos := 0
+
+	for i := range originSt.NumFields() {
+		if pos >= len(components) {
+			break
+		}
+
+		if !usesTypeParam(originSt.Field(i).Type()) {
+			continue
+		}
+
+		first := components[pos]
+
+		w := fieldTagWidth(st.Field(i).Type(), first)
+		if w == 0 {
+			continue
+		}
+
+		consumed := w
+		if pos+consumed > len(components) {
+			consumed = len(components) - pos
+		}
+
+		t := &structtag.Tag{Key: tag.Key, Name: first}
+		if consumed > 1 {
+			t.Options = components[pos+1 : pos+consumed]
+		}
+
+		pos += consumed
+		promotions[i] = t
+	}
+
+	if pos != len(components) {
+		return nil, fmt.Errorf("promoted tag %q has %d trailing component(s) %v that no type-parameter field consumes",
+			strings.Join(components, ","), len(components)-pos, components[pos:])
+	}
+
+	return promotions, nil
 }
 
 type intParams struct {
@@ -956,12 +1219,12 @@ func (pp *pkgParser) parseStringType(expr ast.Expr, tag *structtag.Tag) (Type, e
 	return StringOrBytes{TypeExpr: expr, LenType: lenType}, nil
 }
 
-func parseBoolValue(_ *pkgParser, _ ast.Expr, tag *structtag.Tag) (Type, error) {
+func parseBoolValue(_ *pkgParser, expr ast.Expr, tag *structtag.Tag) (Type, error) {
 	boolOpts := make([]string, len(tag.Options)+1)
 	boolOpts[0] = tag.Name
 	copy(boolOpts[1:], tag.Options)
 
-	return parseBool(boolOpts...)
+	return parseBool(expr, boolOpts...)
 }
 
 func parseFloat32Value(_ *pkgParser, expr ast.Expr, tag *structtag.Tag) (Type, error) {
@@ -1027,7 +1290,7 @@ func (pp *pkgParser) parseBasic(expr ast.Expr, basic *types.Basic, tag *structta
 	}
 }
 
-func parseBool(opts ...string) (Bool, error) {
+func parseBool(typeExpr ast.Expr, opts ...string) (Bool, error) {
 	valTrue := 1
 	valFalse := 0
 
@@ -1081,8 +1344,9 @@ func parseBool(opts ...string) (Bool, error) {
 	}
 
 	return Bool{
-		True:  litInt(valTrue),
-		False: litInt(valFalse),
+		TypeExpr: typeExpr,
+		True:     litInt(valTrue),
+		False:    litInt(valFalse),
 	}, nil
 }
 
@@ -1226,7 +1490,33 @@ func (pp *pkgParser) parseMap(expr ast.Expr, mapType *types.Map, tag *structtag.
 	}, nil
 }
 
-func (pp *pkgParser) parseStruct(expr ast.Expr, st *types.Struct, needStructLit bool) (Type, error) {
+// resolveFieldTag returns the iproto tag for a struct field, taking into account
+// promoted tags from generic type instantiations. It warns if both promoted and
+// explicit tags exist for the same field.
+func (pp *pkgParser) resolveFieldTag(field *types.Var, fieldIndex int, st *types.Struct, promotions map[int]*structtag.Tag) (*structtag.Tag, error) {
+	var fieldTag *structtag.Tag
+
+	if allTags := st.Tag(fieldIndex); allTags != "" {
+		tags, err := structtag.Parse(allTags)
+		if err != nil {
+			return nil, newErrorWithPos(field, fmt.Errorf("field %s has invalid tag %s: %w", field.Name(), allTags, err))
+		}
+
+		fieldTag, _ = tags.Get(IProtoTag)
+	}
+
+	if promTag, ok := promotions[fieldIndex]; ok {
+		if fieldTag != nil {
+			log.Printf("[WARN] %s: field %s: promoted tag overrides explicit field tag", pp.filenameLine(field), field.Name())
+		}
+
+		return promTag, nil
+	}
+
+	return fieldTag, nil
+}
+
+func (pp *pkgParser) parseStruct(expr ast.Expr, st *types.Struct, needStructLit bool, promotions map[int]*structtag.Tag) (Type, error) {
 	numFields := st.NumFields()
 	fields := make([]StructField, 0, numFields)
 
@@ -1234,15 +1524,9 @@ func (pp *pkgParser) parseStruct(expr ast.Expr, st *types.Struct, needStructLit 
 		field := st.Field(i)
 		fieldName := field.Name()
 
-		tag := (*structtag.Tag)(nil)
-
-		if allTags := st.Tag(i); allTags != "" {
-			tags, err := structtag.Parse(allTags)
-			if err != nil {
-				return nil, newErrorWithPos(field, fmt.Errorf("field %s has invalid tag %s: %w", fieldName, allTags, err))
-			}
-
-			tag, _ = tags.Get(IProtoTag)
+		tag, err := pp.resolveFieldTag(field, i, st, promotions)
+		if err != nil {
+			return nil, err
 		}
 
 		noTag := tag == nil
