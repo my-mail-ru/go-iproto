@@ -127,7 +127,7 @@ func TestMyStructMarshalUnmarshal(t *testing.T) {
 			Type: EventType("STRING"),
 		}},
 		GenericPair: Pair[string, int32]{
-			First:  "hello",
+			First:  "greetings",
 			Second: 1000,
 		},
 		GenericPairComplex: Pair[[]string, int32]{
