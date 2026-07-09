@@ -559,6 +559,30 @@ func (recvMyStruct MyStruct) MarshalIProto(buf []byte) ([]byte, error) {
 		return nil, fmt.Errorf("MarshalIProto: RecvMyStruct.GenericNullSkip.Second: %w: %d > %d", iproto.ErrOverflow, recvMyStruct.GenericNullSkip.Second, 32767)
 	}
 	buf = append(buf, byte(recvMyStruct.GenericNullSkip.Second), byte(recvMyStruct.GenericNullSkip.Second>>8))
+	if recvMyStruct.GenericOptPtr.Data == nil {
+		buf = append(buf, 0)
+	} else {
+		buf = append(buf, 1)
+		if len((*recvMyStruct.GenericOptPtr.Data)) > 65535 {
+			return nil, fmt.Errorf("MarshalIProto: Len((*recvMyStruct.GenericOptPtr.Data)): %w: %d > %d", iproto.ErrOverflow, len((*recvMyStruct.GenericOptPtr.Data)), 65535)
+		}
+		buf = append(buf, byte(len((*recvMyStruct.GenericOptPtr.Data))), byte(len((*recvMyStruct.GenericOptPtr.Data))>>8))
+		buf = append(buf, (*recvMyStruct.GenericOptPtr.Data)...)
+	}
+	buf = iproto.EncodeBER(buf, uint64(len(recvMyStruct.GenericOptPtr.Type)))
+	buf = append(buf, recvMyStruct.GenericOptPtr.Type...)
+	if recvMyStruct.GenericOptPtrNil.Data == nil {
+		buf = append(buf, 0)
+	} else {
+		buf = append(buf, 1)
+		if len((*recvMyStruct.GenericOptPtrNil.Data)) > 65535 {
+			return nil, fmt.Errorf("MarshalIProto: Len((*recvMyStruct.GenericOptPtrNil.Data)): %w: %d > %d", iproto.ErrOverflow, len((*recvMyStruct.GenericOptPtrNil.Data)), 65535)
+		}
+		buf = append(buf, byte(len((*recvMyStruct.GenericOptPtrNil.Data))), byte(len((*recvMyStruct.GenericOptPtrNil.Data))>>8))
+		buf = append(buf, (*recvMyStruct.GenericOptPtrNil.Data)...)
+	}
+	buf = iproto.EncodeBER(buf, uint64(len(recvMyStruct.GenericOptPtrNil.Type)))
+	buf = append(buf, recvMyStruct.GenericOptPtrNil.Type...)
 	return buf, nil
 }
 func (recv_MyStruct *MyStruct) UnmarshalIProto(buf []byte) ([]byte, error) {
@@ -1946,6 +1970,66 @@ func (recv_MyStruct *MyStruct) UnmarshalIProto(buf []byte) ([]byte, error) {
 	}
 	recv_MyStruct.GenericNullSkip.Second = int32(int16(binary.LittleEndian.Uint16(buf)))
 	buf = buf[2:]
+	if len(buf) < 1 {
+		return nil, fmt.Errorf("UnmarshalIProto: Recv_MyStruct.GenericOptPtr.Data: %w: %d < %d", iproto.ErrOverflow, len(buf), 1)
+	}
+	if buf[0] != 0 {
+		buf = buf[1:]
+		recv_MyStruct.GenericOptPtr.Data = new(string)
+		if len(buf) < 2 {
+			return nil, fmt.Errorf("UnmarshalIProto: Len_recv_MyStruct_GenericOptPtr_Data: %w: %d < %d", iproto.ErrOverflow, len(buf), 2)
+		}
+		len_recv_MyStruct_GenericOptPtr_Data := int(binary.LittleEndian.Uint16(buf))
+		buf = buf[2:]
+		if len(buf) < len_recv_MyStruct_GenericOptPtr_Data {
+			return nil, fmt.Errorf("UnmarshalIProto: *recv_MyStruct.GenericOptPtr.Data: %w: %d < %d", iproto.ErrOverflow, len(buf), len_recv_MyStruct_GenericOptPtr_Data)
+		}
+		*recv_MyStruct.GenericOptPtr.Data = string(buf[:len_recv_MyStruct_GenericOptPtr_Data])
+		buf = buf[len_recv_MyStruct_GenericOptPtr_Data:]
+	} else {
+		recv_MyStruct.GenericOptPtr.Data = nil
+		buf = buf[1:]
+	}
+	u64, buf, err = iproto.DecodeBER(buf)
+	if err != nil {
+		return nil, err
+	}
+	lenRecv_MyStruct_GenericOptPtr_Type := int(u64)
+	if len(buf) < lenRecv_MyStruct_GenericOptPtr_Type {
+		return nil, fmt.Errorf("UnmarshalIProto: Recv_MyStruct.GenericOptPtr.Type: %w: %d < %d", iproto.ErrOverflow, len(buf), lenRecv_MyStruct_GenericOptPtr_Type)
+	}
+	recv_MyStruct.GenericOptPtr.Type = EventType(buf[:lenRecv_MyStruct_GenericOptPtr_Type])
+	buf = buf[lenRecv_MyStruct_GenericOptPtr_Type:]
+	if len(buf) < 1 {
+		return nil, fmt.Errorf("UnmarshalIProto: Recv_MyStruct.GenericOptPtrNil.Data: %w: %d < %d", iproto.ErrOverflow, len(buf), 1)
+	}
+	if buf[0] != 0 {
+		buf = buf[1:]
+		recv_MyStruct.GenericOptPtrNil.Data = new(string)
+		if len(buf) < 2 {
+			return nil, fmt.Errorf("UnmarshalIProto: Len_recv_MyStruct_GenericOptPtrNil_Data: %w: %d < %d", iproto.ErrOverflow, len(buf), 2)
+		}
+		len_recv_MyStruct_GenericOptPtrNil_Data := int(binary.LittleEndian.Uint16(buf))
+		buf = buf[2:]
+		if len(buf) < len_recv_MyStruct_GenericOptPtrNil_Data {
+			return nil, fmt.Errorf("UnmarshalIProto: *recv_MyStruct.GenericOptPtrNil.Data: %w: %d < %d", iproto.ErrOverflow, len(buf), len_recv_MyStruct_GenericOptPtrNil_Data)
+		}
+		*recv_MyStruct.GenericOptPtrNil.Data = string(buf[:len_recv_MyStruct_GenericOptPtrNil_Data])
+		buf = buf[len_recv_MyStruct_GenericOptPtrNil_Data:]
+	} else {
+		recv_MyStruct.GenericOptPtrNil.Data = nil
+		buf = buf[1:]
+	}
+	u64, buf, err = iproto.DecodeBER(buf)
+	if err != nil {
+		return nil, err
+	}
+	lenRecv_MyStruct_GenericOptPtrNil_Type := int(u64)
+	if len(buf) < lenRecv_MyStruct_GenericOptPtrNil_Type {
+		return nil, fmt.Errorf("UnmarshalIProto: Recv_MyStruct.GenericOptPtrNil.Type: %w: %d < %d", iproto.ErrOverflow, len(buf), lenRecv_MyStruct_GenericOptPtrNil_Type)
+	}
+	recv_MyStruct.GenericOptPtrNil.Type = EventType(buf[:lenRecv_MyStruct_GenericOptPtrNil_Type])
+	buf = buf[lenRecv_MyStruct_GenericOptPtrNil_Type:]
 	return buf, nil
 }
 func (recvUUID UUID) MarshalIProto(buf []byte) ([]byte, error) {

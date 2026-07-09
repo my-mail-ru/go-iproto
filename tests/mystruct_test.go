@@ -181,6 +181,15 @@ func TestMyStructMarshalUnmarshal(t *testing.T) {
 			First:  sql.Null[string]{V: "noopt", Valid: true},
 			Second: 42,
 		},
+		// Tag promotion: optional pointer type-parameter field
+		GenericOptPtr: Event[*string]{
+			Data: &[]string{"ptrdata"}[0],
+			Type: EventType("PTR"),
+		},
+		GenericOptPtrNil: Event[*string]{
+			Data: nil,
+			Type: EventType("PTR"),
+		},
 	}
 
 	bytes, err := orig.MarshalIProto(nil)

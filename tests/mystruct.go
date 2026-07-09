@@ -130,4 +130,7 @@ type MyStruct struct {
 	GenericNullEvent Event[sql.Null[int64]] `iproto:"optional"`
 	// Tag promotion: sql.Null[T] without "optional" has width 0, tag goes to other field
 	GenericNullSkip Pair[sql.Null[string], int32] `iproto:"i16"`
+	// Tag promotion: optional pointer type-parameter field (optional prefix + inner format)
+	GenericOptPtr    Event[*string] `iproto:"optional,u16"`
+	GenericOptPtrNil Event[*string] `iproto:"optional,u16"`
 }

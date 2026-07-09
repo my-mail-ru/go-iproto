@@ -992,11 +992,30 @@ func tagWidth(goType types.Type) int {
 	}
 }
 
+// fieldTagWidth computes how many tag components a type-parameter field consumes
+// at the top level of tag promotion, given the first component assigned to it.
+// It accounts for context-dependent widths that plain tagWidth cannot see:
+//   - hardcoded types (sql.Null*, whose width is 0 without an "optional" prefix);
+//   - optional pointers, which consume the "optional" component plus their
+//     element's width, mirroring parsePointer.
+func fieldTagWidth(goType types.Type, first string) int {
+	if w, ok := namedTagWidth(goType, first); ok {
+		return w
+	}
+
+	if ptr, ok := goType.Underlying().(*types.Pointer); ok && first == optional {
+		return 1 + tagWidth(ptr.Elem())
+	}
+
+	return tagWidth(goType)
+}
+
 // resolveTagPromotion checks whether a tag on a struct type can be promoted
 // to fields that use type parameters. Returns nil if the tag is empty.
 // Tag components are split among type-parameter fields left-to-right.
 // Each field's width is computed dynamically using the current first component,
-// so context-dependent types like sql.Null* (width 0 without "optional") are
+// so context-dependent types like sql.Null* (width 0 without "optional") and
+// optional pointers (which consume "optional" plus their element's width) are
 // handled correctly.
 func resolveTagPromotion(namedType types.Type, tag *structtag.Tag) (map[int]*structtag.Tag, error) {
 	if tag.Name == "" && len(tag.Options) == 0 {
@@ -1059,11 +1078,7 @@ func resolveTagPromotion(namedType types.Type, tag *structtag.Tag) (map[int]*str
 
 		first := components[pos]
 
-		w, isHardcoded := namedTagWidth(st.Field(i).Type(), first)
-		if !isHardcoded {
-			w = tagWidth(st.Field(i).Type())
-		}
-
+		w := fieldTagWidth(st.Field(i).Type(), first)
 		if w == 0 {
 			continue
 		}
@@ -1083,7 +1098,8 @@ func resolveTagPromotion(namedType types.Type, tag *structtag.Tag) (map[int]*str
 	}
 
 	if pos != len(components) {
-		return nil, fmt.Errorf("tag has %d unconsumed component(s)", len(components)-pos)
+		return nil, fmt.Errorf("promoted tag %q has %d trailing component(s) %v that no type-parameter field consumes",
+			strings.Join(components, ","), len(components)-pos, components[pos:])
 	}
 
 	return promotions, nil
