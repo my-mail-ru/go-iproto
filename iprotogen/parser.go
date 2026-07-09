@@ -659,11 +659,22 @@ type hardcodedType struct {
 }
 
 // hardcodedTypes maps fully-qualified type paths (e.g. "time.Time") to their
-// parsing and tag-width logic. Initialized eagerly to allow sql.Null[T]
-// (whose parser references parseType) to be registered alongside other types.
+// parsing and tag-width logic. It is populated by registerHardcodedTypes.
 var hardcodedTypes map[string]hardcodedType
 
-var _ = func() struct{} {
+// registerHardcodedTypes populates hardcodedTypes. It is wired in through a
+// package-level var initializer (var _ = registerHardcodedTypes()) rather than a
+// direct initializer of hardcodedTypes or a func init(), for two reasons:
+//
+//   - hardcodedTypes cannot initialize itself directly: its entries reference it
+//     transitively (parseSQLGenericNull -> parseType -> resolveHardcodedType, and
+//     sqlGenericNullTagWidth -> tagWidth -> lookupHardcodedType), which the
+//     compiler rejects as an initialization cycle. Assigning through a separate
+//     variable breaks the cycle, since hardcodedTypes itself has no initializer.
+//   - func init() is disallowed by the gochecknoinits linter.
+//
+// The struct{} return exists only so the call is a valid var initializer.
+func registerHardcodedTypes() struct{} {
 	hardcodedTypes = map[string]hardcodedType{
 		"time.Time":                {parse: parseTimeType, tagWidth: constTagWidth(1)},
 		"database/sql.NullString":  {parse: makeSQLNullParser(identFieldString, (*pkgParser).parseStringType), tagWidth: sqlNullConstTagWidth(2)},
@@ -678,7 +689,9 @@ var _ = func() struct{} {
 	}
 
 	return struct{}{}
-}()
+}
+
+var _ = registerHardcodedTypes()
 
 // constTagWidth returns a hardcodedTagWidthFunc that always returns w.
 func constTagWidth(w int) hardcodedTagWidthFunc {
