@@ -29,7 +29,7 @@ import (
 var (
 	flagInFile            = flag.String("in", os.Getenv("GOFILE"), "input file (default: $GOFILE)")
 	flagBuildTags         = flag.String("tags", "", "build tags")
-	flagOnlyFile          = flag.Bool("only", false, "process the specified only (default: process the whole package)")
+	flagOnlyFile          = flag.Bool("only", false, "process the specified file only (default: process the whole package)")
 	flagRecurse           = flag.Bool("r", false, "process subpackages recursively")
 	flagDisableFormatting = flag.Bool("no-format", false, "disable output formatting")
 	flagStdout            = flag.Bool("stdout", false, "print results on stdout instead of writing file(s)")
@@ -50,7 +50,7 @@ func main() {
 
 func start() (retErr error) {
 	if *flagInFile == "" {
-		return errors.New("`-in`/`$GOFILE` is mantatory")
+		return errors.New("`-in`/`$GOFILE` is mandatory")
 	}
 
 	inFileAbs, err := filepath.Abs(*flagInFile)
